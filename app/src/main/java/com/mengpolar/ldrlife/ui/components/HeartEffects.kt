@@ -33,7 +33,10 @@ import kotlin.random.Random
 /**
  * 触摸爱心特效：每次触摸在触点生成一只手绘爱心，向上飘起、渐隐，随机倾斜角度。
  * 事件不消费，不影响下层任何交互；爱心素材 = 用户提供的「粉色爱心.png」。
+ * 尺寸：约 1/4 个正文字符的可爱点缀（22dp），随触点居中出现。
  */
+private val HEART_SIZE = 22.dp
+
 private data class HeartAnim(val id: Int, val x: Float, val y: Float, val rot: Float)
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -43,6 +46,8 @@ fun FloatingHeartsLayer(modifier: Modifier = Modifier) {
     var nextId by remember { mutableIntStateOf(0) }
     var w by remember { mutableIntStateOf(1080) }
     var h by remember { mutableIntStateOf(2000) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val halfPx = remember(density) { with(density) { HEART_SIZE.toPx() / 2f } }
 
     Box(
         modifier
@@ -54,8 +59,8 @@ fun FloatingHeartsLayer(modifier: Modifier = Modifier) {
                     hearts.add(
                         HeartAnim(
                             id = nextId++,
-                            x = event.x.coerceIn(44f, (w - 44).toFloat()),
-                            y = event.y.coerceIn(60f, (h - 60).toFloat()),
+                            x = event.x.coerceIn(halfPx, (w - halfPx).toFloat()),
+                            y = event.y.coerceIn(halfPx + 4f, (h - halfPx - 4f).toFloat()),
                             rot = Random.nextFloat() * 36f - 18f, // ±18° 随机倾斜
                         )
                     )
@@ -65,17 +70,17 @@ fun FloatingHeartsLayer(modifier: Modifier = Modifier) {
             },
     ) {
         hearts.forEach { heart ->
-            FloatingHeart(heart) { hearts.removeAll { it.id == heart.id } }
+            FloatingHeart(heart, halfPx) { hearts.removeAll { it.id == heart.id } }
         }
     }
 }
 
 @Composable
-private fun FloatingHeart(heart: HeartAnim, onDone: () -> Unit) {
+private fun FloatingHeart(heart: HeartAnim, halfPx: Float, onDone: () -> Unit) {
     val dyAnim = remember(heart.id) { Animatable(0f) }
     val alphaAnim = remember(heart.id) { Animatable(1f) }
     LaunchedEffect(heart.id) {
-        launch { dyAnim.animateTo(-420f, tween(1500, easing = FastOutSlowInEasing)) }
+        launch { dyAnim.animateTo(-160f, tween(1500, easing = FastOutSlowInEasing)) }
         launch { alphaAnim.animateTo(0f, tween(1500)) }
         delay(1500)
         onDone()
@@ -84,8 +89,8 @@ private fun FloatingHeart(heart: HeartAnim, onDone: () -> Unit) {
         painter = painterResource(R.drawable.heart_float),
         contentDescription = null,
         modifier = Modifier
-            .offset { IntOffset(heart.x.toInt() - 44, heart.y.toInt() - 60) }
-            .size(88.dp)
+            .offset { IntOffset((heart.x - halfPx).toInt(), (heart.y - halfPx).toInt()) }
+            .size(HEART_SIZE)
             .graphicsLayer {
                 translationY = dyAnim.value
                 alpha = alphaAnim.value

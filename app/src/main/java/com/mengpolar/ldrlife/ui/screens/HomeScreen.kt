@@ -2,9 +2,7 @@ package com.mengpolar.ldrlife.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,15 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,15 +30,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,6 +43,7 @@ import com.mengpolar.ldrlife.core.PairCode
 import com.mengpolar.ldrlife.session.ConnState
 import com.mengpolar.ldrlife.session.Session
 import com.mengpolar.ldrlife.ui.components.IncomingCard
+import com.mengpolar.ldrlife.ui.components.LoveHeatmap
 import com.mengpolar.ldrlife.ui.components.QrImage
 import com.mengpolar.ldrlife.ui.components.UpdateBanner
 import com.mengpolar.ldrlife.ui.components.rememberUpdater
@@ -64,17 +52,14 @@ import com.mengpolar.ldrlife.ui.theme.LetterType
 
 /**
  * 主页 · 信笺版式：一封两人共同书写的信。
- * 距离写成文字（大字宋体），状态是信末落款（小字），「想你了」是盖一枚朱砂印。
- * 层级靠字号与留白 + 一根淡墨细线，不用卡片与大实心按钮。
+ * 距离写成文字（大字宋体），状态是信末落款（小字）；中部是爱的热力图（日历形式）；
+ * 「想你了」入口是一行小爱心；对话 / 距离 / 设置由底部导航承载。
  */
 @Composable
 fun HomeScreen(
     session: Session,
     onPair: () -> Unit,
-    onChat: () -> Unit,
-    onMap: () -> Unit,
     onHaptic: () -> Unit,
-    onSettings: () -> Unit,
 ) {
     val partner = session.partner.collectAsState().value
     val conn = session.conn.collectAsState().value
@@ -86,6 +71,7 @@ fun HomeScreen(
     val lastHaptic = session.lastHaptic.collectAsState().value
     val myLoc = session.myLoc.collectAsState().value
     val myUsage = session.myUsage.collectAsState().value
+    val messages = session.messagesFlow.collectAsState(initial = emptyList()).value
     val clipboard = LocalClipboardManager.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var showQr by remember { mutableStateOf(false) }
@@ -99,35 +85,24 @@ fun HomeScreen(
     ) {
         Spacer(Modifier.height(18.dp))
 
-        // 顶部居中：连接状态（心形 + 文字）；右上角保留设置入口
-        Box(Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.align(Alignment.Center),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Filled.Favorite,
-                    contentDescription = null,
-                    tint = if (conn == ConnState.ONLINE) InkColors.Cinnabar else InkColors.InkSoft,
-                    modifier = Modifier.size(14.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    if (conn == ConnState.ONLINE) "已连接" else "未连接",
-                    style = LetterType.Footnote,
-                    color = InkColors.InkSoft,
-                )
-            }
-            IconButton(
-                onClick = onSettings,
-                modifier = Modifier.align(Alignment.CenterEnd),
-            ) {
-                Icon(
-                    Icons.Default.Settings,
-                    contentDescription = "设置",
-                    tint = InkColors.InkSoft,
-                )
-            }
+        // 顶部居中：服务器连接状态（绿=连接 / 红=未连接）
+        Row(
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(
+                    if (conn == ConnState.ONLINE) R.drawable.ic_conn_online else R.drawable.ic_conn_offline
+                ),
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (conn == ConnState.ONLINE) "已连接" else "未连接",
+                style = LetterType.Footnote,
+                color = InkColors.InkSoft,
+            )
         }
         UpdateBanner(rememberUpdater())
 
@@ -213,7 +188,14 @@ fun HomeScreen(
             Text(it, style = LetterType.Footnote, color = InkColors.Cinnabar)
         }
 
-        Spacer(Modifier.height(26.dp))
+        // 中部：爱的热力图（日历形式，颜色 = 当日对话条数）
+        Spacer(Modifier.height(22.dp))
+        InkRule()
+        Spacer(Modifier.height(18.dp))
+        LoveHeatmap(messages)
+        InkRule()
+
+        Spacer(Modifier.height(16.dp))
 
         if (partner == null) {
             // 未配对：配对信物
@@ -263,40 +245,31 @@ fun HomeScreen(
                 }
             }
         } else {
-            // 已配对：朱印「念」
+            // 已配对：想你了入口（小爱心一行，原居中大按钮移除）
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
-                HeartBubbleButton(onClick = onHaptic)
-            }
-            Text(
-                "想念，就点一颗心",
-                style = LetterType.Footnote,
-                color = InkColors.InkSoft,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                TextButton(onClick = onChat) {
-                    Text(
-                        "读信",
-                        color = InkColors.Ink,
-                        style = LetterType.Footnote,
-                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
-                    )
-                }
-                TextButton(onClick = onMap) {
-                    Text(
-                        "看位置",
-                        color = InkColors.Ink,
-                        style = LetterType.Footnote,
-                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
-                    )
-                }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onHaptic() },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.heart_float),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "想 TA 了 · 点一颗小爱心",
+                    style = LetterType.Footnote,
+                    color = InkColors.Cinnabar,
+                    textAlign = TextAlign.Center,
+                )
             }
         }
 
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(24.dp))
     }
 
     if (showQr) {
@@ -347,39 +320,6 @@ private fun LetterButton(text: String, onClick: () -> Unit) {
                 .fillMaxWidth()
                 .height(0.7.dp)
                 .background(InkColors.Rule),
-        )
-    }
-}
-
-/** 爱心气泡按钮：白圆底 + 手绘粉心，按下轻微缩放（降级为普通点击），点击进入想你了 */
-@Composable
-private fun HeartBubbleButton(onClick: () -> Unit) {
-    var pressed by remember { mutableStateOf(false) }
-    val scale = if (pressed) 0.88f else 1f
-    Box(
-        Modifier
-            .size(108.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .shadow(6.dp, CircleShape)
-            .clip(CircleShape)
-            .background(Color.White)
-            .border(3.dp, InkColors.Cinnabar, CircleShape)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        pressed = true
-                        tryAwaitRelease()
-                        pressed = false
-                    },
-                    onTap = { onClick() },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(
-            painter = painterResource(R.drawable.heart_float),
-            contentDescription = null,
-            modifier = Modifier.size(64.dp),
         )
     }
 }

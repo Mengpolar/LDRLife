@@ -36,6 +36,7 @@ import com.mengpolar.ldrlife.BuildConfig
 import com.mengpolar.ldrlife.core.Updater
 import com.mengpolar.ldrlife.session.Session
 import com.mengpolar.ldrlife.ui.components.rememberUpdater
+import com.mengpolar.ldrlife.ui.theme.InkColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -159,8 +160,19 @@ fun SettingsScreen(session: Session, onBack: () -> Unit) {
             val updState = updater.state.collectAsState().value
             Text("当前版本 v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyLarge)
             when (val s = updState) {
-                is Updater.State.Idle, is Updater.State.UpToDate ->
+                is Updater.State.Idle ->
                     Button(onClick = { updater.checkNow() }) { Text("检查更新") }
+                is Updater.State.UpToDate -> Row(
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(onClick = { updater.checkNow() }) { Text("检查更新") }
+                    Text(
+                        "已是最新版本 v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = InkColors.Cinnabar,
+                    )
+                }
                 is Updater.State.Checking ->
                     Text("正在检查…", style = MaterialTheme.typography.bodyMedium)
                 is Updater.State.Failed -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
