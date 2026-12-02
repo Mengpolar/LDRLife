@@ -1,7 +1,7 @@
 {
-  "versionCode": 14,
-  "versionName": "0.0.14",
-  "apkUrl": "https://github.com/Mengpolar/LDRLife/releases/download/v0.0.14/LDRLife-debug.apk",
-  "sha256": "cf7e7ed16a8f2d7dcd581eeb137ea1ba5f298fe8820f3a42966e6c4c83b1a729",
-  "notes": "LDRLife 0.0.14"
+  "versionCode": 15,
+  "versionName": "0.0.15",
+  "apkUrl": "https://github.com/Mengpolar/LDRLife/releases/download/v0.0.15/LDRLife.apk",
+  "sha256": "e71b22032f5fec3faabbd0738147352a3568b758cfd50298d4cce17cdccc066a",
+  "notes": "LDRLife 0.0.15"
 }
