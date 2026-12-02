@@ -63,21 +63,21 @@ jobs:
             yes | "$SDKM" --licenses > /dev/null 2>&1 || true
             "$SDKM" --install "platforms;android-35" "build-tools;34.0.0" > /dev/null 2>&1 || true
           fi
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon
+          ./gradlew :app:assembleRelease --stacktrace --no-daemon
 
       - name: Compute SHA-256
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk LDRLife-debug.apk
-          sha256sum LDRLife-debug.apk > LDRLife-debug.apk.sha256
-          cat LDRLife-debug.apk.sha256
+          cp app/build/outputs/apk/release/app-release.apk LDRLife.apk
+          sha256sum LDRLife.apk > LDRLife.apk.sha256
+          cat LDRLife.apk.sha256
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LDRLife-debug-apk-${{ runner.os }}
+          name: LDRLife-apk-${{ runner.os }}
           path: |
-            LDRLife-debug.apk
-            LDRLife-debug.apk.sha256
+            LDRLife.apk
+            LDRLife.apk.sha256
 
       # 打 tag（v*）时自动创建 GitHub Release 并附 APK 与校验文件（Windows 通道发布）
       - name: Release
@@ -86,8 +86,8 @@ jobs:
         with:
           overwrite_files: true
           files: |
-            LDRLife-debug.apk
-            LDRLife-debug.apk.sha256
+            LDRLife.apk
+            LDRLife.apk.sha256
 
       # 同步 latest.json 到 main：App 内"检查更新"的数据源（raw + gh-proxy 镜像读取）
       - name: Publish latest.json
@@ -95,12 +95,12 @@ jobs:
         run: |
           VER="${GITHUB_REF_NAME#v}"
           VC=$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
-          SHA=$(cut -d' ' -f1 LDRLife-debug.apk.sha256)
+          SHA=$(cut -d' ' -f1 LDRLife.apk.sha256)
           {
             echo '{'
             echo "  \"versionCode\": $VC,"
             echo "  \"versionName\": \"$VER\","
-            echo "  \"apkUrl\": \"https://github.com/Mengpolar/LDRLife/releases/download/${GITHUB_REF_NAME}/LDRLife-debug.apk\","
+            echo "  \"apkUrl\": \"https://github.com/Mengpolar/LDRLife/releases/download/${GITHUB_REF_NAME}/LDRLife.apk\","
             echo "  \"sha256\": \"$SHA\","
             echo "  \"notes\": \"LDRLife $VER\""
             echo '}'

@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import com.mengpolar.ldrlife.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.min
 import kotlin.random.Random
 
 /**

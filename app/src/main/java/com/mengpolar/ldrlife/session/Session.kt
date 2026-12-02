@@ -261,6 +261,9 @@ class Session(private val context: Context, private val prefs: SharedPreferences
                 _phase.value = if (_partner.value != null) Phase.PAIRED else Phase.UNPAIRED
                 startWs()
                 refreshIncoming()
+                // 已配对但会话密钥缺失（重启/清理后）：主动重发临时公钥，
+                // 对方在线则回发其临时公钥，双方自动完成会话重建
+                if (_partner.value != null && keys == null) sendOwnEphemeral()
             } catch (e: Exception) {
                 _phase.value = Phase.UNCONFIGURED
                 _error.value = "注册失败：${e.message}"
@@ -377,8 +380,7 @@ class Session(private val context: Context, private val prefs: SharedPreferences
     }
 
     fun decide(id: Long, approve: Boolean) {
-        android.util.Log.d("LDR", "decide called id=$id approve=$approve")
-        val a = api ?: run { android.util.Log.d("LDR", "decide: api null"); return }
+        val a = api ?: return
         scope.launch {
             try {
                 val resp = a.pairDecision(id, approve)
@@ -412,6 +414,8 @@ class Session(private val context: Context, private val prefs: SharedPreferences
         _waiting.value = false
         pendingReqId = -1
         prefs.edit().putLong("pending_req_id", -1L).apply()
+        // 清掉上一段会话的密钥残留：否则重启后 bootstrap 会拿旧密钥配新 partner，消息全部解密失败
+        prefs.edit().remove("session_wrapped").apply()
         _error.value = null // 配对成功：清掉流程中的旧提示（如"对方取消了配对申请"残留）
         _phase.value = Phase.PAIRED
         _ready.value = false
@@ -474,6 +478,41 @@ class Session(private val context: Context, private val prefs: SharedPreferences
         }
     }
 
+    // ---------- 发送通道（统一取号，防并发 seq 撞号） ----------
+
+    /**
+     * 统一取发送序号并封装 E2E 信封。
+     * @Synchronized 防并发发送撞 seq——接收端会丢弃 seq ≤ 已处理计数器的信封，
+     * 撞号即丢信（历史 BUG：消息与 60s 状态上报并发时同一 seq 发两次，第二条被静默丢弃）。
+     * 网络失败时序号已前进：接收端容忍 seq 空洞（只拒 seq ≤ 计数器），消息失败走重发队列（入库密文）。
+     * 返回 (seq, wire)；未配对/未连接返回 null。
+     */
+    @Synchronized
+    private fun buildWire(to: String, hint: String, inner: String): Pair<Long, String>? {
+        val k = keys ?: return null
+        if (api == null) return null
+        val seq = k.sendCounter + 1
+        keys = k.copy(sendCounter = seq)
+        val wire = Crypto.sealWire(
+            B64.dec(k.send), B64.dec(k.sendPrefix), seq,
+            Crypto.canonMsgAad(identity.uuid, to, seq),
+            inner.toByteArray(Charsets.UTF_8),
+        )
+        return seq to wire
+    }
+
+    /** 投递信封并持久化计数 */
+    private suspend fun postWire(to: String, hint: String, seq: Long, wire: String): Boolean {
+        val a = api ?: return false
+        return try {
+            a.envelopePost(to, hint, seq, wire)
+            updateCounters(send = seq)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     // ---------- 信封处理 ----------
 
     private fun onEnvelope(id: Long, from: String, hint: String, seq: Long, ct: String): Long? {
@@ -521,6 +560,9 @@ class Session(private val context: Context, private val prefs: SharedPreferences
                 if (!ok) return
                 partnerEph = B64.dec(ephB64)
                 tryDerive()
+                // 无条件回发自己的临时公钥：对方若刚重启（密钥丢失）正等着这一枚才能完成派生；
+                // 双方都就绪时重复交换幂等无害
+                sendOwnEphemeral()
             }
         }
     }
@@ -561,31 +603,28 @@ class Session(private val context: Context, private val prefs: SharedPreferences
 
     fun sendMessage(text: String) {
         val p = _partner.value ?: return
-        val k = keys ?: run { _error.value = "安全会话尚未建立，请等待对方上线后自动完成"; return }
+        if (keys == null) { _error.value = "安全会话尚未建立，请等待对方上线后自动完成"; return }
         if (text.isBlank()) return
         val dao: MessageDao = db().messages()
-        val seq = k.sendCounter + 1
         scope.launch {
             val inner = "{\"t\":\"msg\",\"body\":${
                 json.encodeToString(kotlinx.serialization.json.JsonPrimitive.serializer(), kotlinx.serialization.json.JsonPrimitive(text))
             },\"ts\":${System.currentTimeMillis()}}"
-            val wire = Crypto.sealWire(
-                B64.dec(k.send), B64.dec(k.sendPrefix), seq,
-                Crypto.canonMsgAad(identity.uuid, p.uuid, seq),
-                inner.toByteArray(Charsets.UTF_8),
-            )
-            // 密文与 seq 一并入库：失败进重发队列（重发同一密文，nonce 不复用问题不存在——是同一封信重投）
+            // 密文与 seq 一并入库：失败进重发队列（重发同一密文 = 同一封信重投，接收端按 seq 幂等）
+            val built = buildWire(p.uuid, "msg", inner) ?: run {
+                _error.value = "安全会话尚未建立，请等待对方上线后自动完成"
+                return@launch
+            }
+            val (seq, wire) = built
             val dbId = dao.insert(
                 MessageEntity(
                     seq = seq, outgoing = true, body = text,
                     ts = System.currentTimeMillis(), status = MSG_SENDING, wire = wire,
                 )
             )
-            try {
-                api?.envelopePost(p.uuid, "msg", seq, wire)
-                updateCounters(send = seq)
+            if (postWire(p.uuid, "msg", seq, wire)) {
                 dao.updateStatus(dbId, MSG_SENT)
-            } catch (e: Exception) {
+            } else {
                 _error.value = "发送失败，已进入重发队列（恢复联网后自动补发）"
             }
         }
@@ -596,22 +635,11 @@ class Session(private val context: Context, private val prefs: SharedPreferences
     /** 回执信封（delivered/read），与消息走同一 E2E 通道 */
     private fun sendReceipt(kind: String, seqs: List<Long>) {
         val p = _partner.value ?: return
-        val k = keys ?: return
         if (seqs.isEmpty()) return
         scope.launch {
-            val seq = k.sendCounter + 1
-            val seqsJson = seqs.joinToString(",", "[", "]")
-            val inner = "{\"t\":\"$kind\",\"seqs\":$seqsJson}"
-            val wire = Crypto.sealWire(
-                B64.dec(k.send), B64.dec(k.sendPrefix), seq,
-                Crypto.canonMsgAad(identity.uuid, p.uuid, seq),
-                inner.toByteArray(Charsets.UTF_8),
-            )
-            try {
-                api?.envelopePost(p.uuid, "read", seq, wire)
-                updateCounters(send = seq)
-            } catch (_: Exception) {
-            }
+            val inner = "{\"t\":\"$kind\",\"seqs\":${seqs.joinToString(",", "[", "]")}}"
+            val built = buildWire(p.uuid, "read", inner) ?: return@launch
+            postWire(p.uuid, "read", built.first, built.second)
         }
     }
 
@@ -707,7 +735,6 @@ class Session(private val context: Context, private val prefs: SharedPreferences
      * 已配对且密钥就绪时额外以 E2E 信封发给对方
      */
     fun sendMyLocation(quiet: Boolean = false) {
-        val a = api
         scope.launch {
             val got = LocationProvider.requestSingleFix(context) { lat, lon ->
                 scope.launch {
@@ -717,17 +744,10 @@ class Session(private val context: Context, private val prefs: SharedPreferences
                         val ts = System.currentTimeMillis()
                         _myLoc.value = PartnerLoc(sLat, sLon, Geo.Precision.EXACT.label, ts)
                         val p = _partner.value
-                        val k = keys
-                        if (p != null && k != null && a != null) {
-                            val seq = k.sendCounter + 1
+                        if (p != null) {
                             val inner = "{\"t\":\"loc\",\"lat\":$sLat,\"lon\":$sLon,\"precision\":\"${Geo.Precision.EXACT.label}\",\"ts\":$ts}"
-                            val wire = Crypto.sealWire(
-                                B64.dec(k.send), B64.dec(k.sendPrefix), seq,
-                                Crypto.canonMsgAad(identity.uuid, p.uuid, seq),
-                                inner.toByteArray(Charsets.UTF_8),
-                            )
-                            a.envelopePost(p.uuid, "loc", seq, wire)
-                            updateCounters(send = seq)
+                            val built = buildWire(p.uuid, "loc", inner) ?: return@launch
+                            postWire(p.uuid, "loc", built.first, built.second)
                         }
                     } catch (_: Exception) {
                     }
@@ -779,9 +799,7 @@ class Session(private val context: Context, private val prefs: SharedPreferences
     /** 发送"想你了"：预设走紧凑 id，自定义（摩斯）走完整 events JSON（设计文档 §8.1） */
     fun sendHaptic(pattern: Vibe.Pattern) {
         val p = _partner.value ?: return
-        val k = keys ?: return
         scope.launch {
-            val seq = k.sendCounter + 1
             val inner = if (Vibe.byId(pattern.id) != null) {
                 "{\"t\":\"haptic\",\"preset\":\"${pattern.id}\"}"
             } else {
@@ -790,16 +808,8 @@ class Session(private val context: Context, private val prefs: SharedPreferences
                 }
                 "{\"t\":\"haptic\",\"events\":$ev,\"name\":\"${pattern.name}\"}"
             }
-            val wire = Crypto.sealWire(
-                B64.dec(k.send), B64.dec(k.sendPrefix), seq,
-                Crypto.canonMsgAad(identity.uuid, p.uuid, seq),
-                inner.toByteArray(Charsets.UTF_8),
-            )
-            try {
-                api?.envelopePost(p.uuid, "haptic", seq, wire)
-                updateCounters(send = seq)
-            } catch (_: Exception) {
-            }
+            val built = buildWire(p.uuid, "haptic", inner) ?: return@launch
+            postWire(p.uuid, "haptic", built.first, built.second)
         }
     }
 
@@ -872,18 +882,10 @@ class Session(private val context: Context, private val prefs: SharedPreferences
                 if (last != null && last.first == name && now - last.second < 5 * 60 * 1000) return@launch
                 _lastUsageReport = name to now
                 val p = _partner.value ?: return@launch
-                val k = keys ?: return@launch
-                val a = api ?: return@launch
-                val seq = k.sendCounter + 1
                 val safeName = name.replace("\\", "\\\\").replace("\"", "\\\"")
                 val inner = "{\"t\":\"usage\",\"app\":\"$safeName\",\"ts\":$now}"
-                val wire = Crypto.sealWire(
-                    B64.dec(k.send), B64.dec(k.sendPrefix), seq,
-                    Crypto.canonMsgAad(identity.uuid, p.uuid, seq),
-                    inner.toByteArray(Charsets.UTF_8),
-                )
-                a.envelopePost(p.uuid, "usage", seq, wire)
-                updateCounters(send = seq)
+                val built = buildWire(p.uuid, "usage", inner) ?: return@launch
+                postWire(p.uuid, "usage", built.first, built.second)
                 android.util.Log.d("LDR", "上报使用状态 app=$name")
             } catch (_: Exception) {
             }
@@ -976,7 +978,6 @@ class Session(private val context: Context, private val prefs: SharedPreferences
         _waiting.value = false
         keys = null
         _ready.value = false
-        _waiting.value = false
         myEphPriv = null
         myEphPub = null
         partnerEph = null

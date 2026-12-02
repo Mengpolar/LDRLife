@@ -42,19 +42,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@Composable
-fun StatusChip(online: Boolean) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = if (online) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-    ) {
-        Text(
-            if (online) "已连接服务器" else "未连接",
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelMedium,
-        )
-    }
-}
 
 @Composable
 fun IncomingCard(req: IncomingRequest, onApprove: () -> Unit, onDeny: () -> Unit) {

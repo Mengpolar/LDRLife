@@ -110,9 +110,13 @@ buildTypes {
         if (ldrHasSigning) signingConfig = signingConfigs.getByName("ldr")
     }
     release {
-        // M0 暂不混淆；后续开启时补充 BouncyCastle/SQLCipher keep 规则
-        isMinifyEnabled = false
+        // R8 混淆 + 资源收缩 + 仅 arm64（真机分发；debug 保全架构供模拟器测试）
+        isMinifyEnabled = true
+        isShrinkResources = true
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        ndk {
+            abiFilters.addAll(listOf("arm64-v8a"))
+        }
         if (ldrHasSigning) signingConfig = signingConfigs.getByName("ldr")
     }
 }

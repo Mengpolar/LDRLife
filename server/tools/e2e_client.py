@@ -311,7 +311,21 @@ class ClientB:
     def run(self, code: str, text: str, timeout: int, lat: float, lon: float):
         self.mock_lat, self.mock_lon = lat, lon
         self.register()
-        self.pair_request(code)
+        # 已配对（含服务器侧残留配对）→ 跳过申请，凭 pair/status 的对方公钥重建会话
+        st = self.http.get(self.base + "/v1/pair/status",
+                           params={"uuid": self.uuid},
+                           headers=self.auth_headers("GET", "/v1/pair/status")).json()
+        pw = st.get("paired_with")
+        if pw and st.get("peer_x25519"):
+            self.partner = {
+                "uuid": pw,
+                "xPubB64": st["peer_x25519"], "ePubB64": st["peer_ed25519"],
+                "xPubBytes": b64d(st["peer_x25519"]), "ePubBytes": b64d(st["peer_ed25519"]),
+            }
+            print("[B] 已处于配对状态，直接重建会话 partner =", pw[:8])
+            self.send_pair_eph()
+        else:
+            self.pair_request(code)
         deadline = time.time() + timeout
         text_sent = False
         acked = []

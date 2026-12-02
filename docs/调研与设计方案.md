@@ -91,6 +91,35 @@ flowchart LR
 
 新增端点：`POST /v1/pair/cancel`（申请方撤销）、`GET /v1/pair/status`（对账）；decision 对已删申请返回 404。
 
+### 4.0b 视觉方向变更与全量代码审计（2026-11-27 ~ 12-02）
+
+**视觉方向二次变更（用户拍板）**：信笺方向（4.0 时期）更换为 **「甜甜恋爱」粉色调**——
+浅粉白底 + 爱心粉强调 + 站酷快乐体（内置 1.5MB，免费商用）+ 触摸爱心飘落特效（用户的
+手绘粉心素材，pointerInteropFilter 原生层观察不干扰手势）+ 底部导航（用户手改）+
+爱的热力图（当日对话条数日历）。层级依旧靠字号留白，无卡片堆叠。
+
+**全量代码审计（v0.0.15 前置）修复清单**：
+1. 【高】发送 seq 竞态：消息/回执/位置/想你了/状态上报五条路径并发发送会撞 seq
+   （接收端丢弃 seq≤计数器的信封 → 第二条静默丢失）。修复：统一 `buildWire()`
+   （@Synchronized 取号+封装），五处发送全部收敛。
+2. 【中】会话无法重建：重启/清理后临时密钥丢失，原逻辑对方不回发临时公钥导致
+   派生永远无法完成。修复：pair_eph 处理后无条件回发己方公钥（幂等收敛）+
+   register 成功后若已配对但缺密钥主动重发；/pair/status 返回对方公钥辅助。
+3. 【中】服务器僵尸设备：重装/清除后旧身份的绑定关系永久残留，阻断新配对
+   （表现为 decision 409 already paired）。修复：14 天未活跃设备连带绑定/信封/
+   申请一并清理，存活伴侣收 unpaired 推送。
+4. 【低】setPartner 未清旧 session_wrapped（Keystore 解密失败路径会留孤儿密钥，
+   重启后新 partner 配旧密钥全部解密失败）；clearPartnerLocal 重复行；死代码
+   （StatusChip/未用 import）。
+5. 已知限制（记录不修）：WS 与 pending 双通道极端乱序时旧信封被当重复丢弃
+   （WS 单连接有序 + 服务器按插入序返回，实际概率极低）。
+
+**包体积优化（-52%）**：release 构建启用 R8 + shrinkResources + 仅 arm64
+（真机分发；debug 保全架构供模拟器），73MB → 34.9MB（dex 13.5 → 3.4MB）。
+keep 规则：BouncyCastle / SQLCipher / AMap / kotlinx-serialization / 行号表。
+CI 发版通道切 assembleRelease，产物改名 `LDRLife.apk`。
+R8 后运行时验证：MuMu(arm64 转译) 实测注册/配对/E2E 收发/热力图/状态上报全部正常。
+
 ### 4.0a 地图 Key 位置决策（2026-11-26）：保留客户端打包
 
 用户提出把高德 Key 收敛到服务端代理。评估结论：**维持客户端打包**——

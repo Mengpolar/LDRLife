@@ -301,7 +301,14 @@ def create_app(cfg: Config):
     @app.get("/v1/pair/status")
     async def pair_status(request: Request, uuid: str):
         d = check_auth(request, uuid, "/v1/pair/status")
-        return {"paired_with": d["paired_with"]}
+        peer = store.get_device(d["paired_with"]) if d["paired_with"] else None
+        return {
+            "paired_with": d["paired_with"],
+            # 对方公钥本就是公开信息（配对申请/审批信封里明文传输），返回以便
+            # 重启方凭它重发临时公钥、自动重建会话（无需对方重新走配对）
+            "peer_x25519": peer["x25519_pub"] if peer else None,
+            "peer_ed25519": peer["ed25519_pub"] if peer else None,
+        }
 
     # ---------- envelope ----------
 
