@@ -116,9 +116,18 @@ flowchart LR
 
 **包体积优化（-52%）**：release 构建启用 R8 + shrinkResources + 仅 arm64
 （真机分发；debug 保全架构供模拟器），73MB → 34.9MB（dex 13.5 → 3.4MB）。
-keep 规则：BouncyCastle / SQLCipher / AMap / kotlinx-serialization / 行号表。
+keep 规则：BouncyCastle / SQLCipher / AMap（含 `com.autonavi.**`）/ kotlinx-serialization / 行号表。
 CI 发版通道切 assembleRelease，产物改名 `LDRLife.apk`。
 R8 后运行时验证：MuMu(arm64 转译) 实测注册/配对/E2E 收发/热力图/状态上报全部正常。
+
+**v0.0.16 修补（R8 混淆事故）**：高德 3dmap 的地图引擎类在 `com.autonavi.**`，
+由 native 层按类名 JNI `FindClass` 加载。v0.0.15 的 keep 规则只写了 `com.amap.**`，
+结果 R8 重命名 146 个 autonavi 类、删除 312 个（含 `GLMapEngine`/`GLMapState`），
+一进位置页 native 找不到类 → SIGABRT 闪退。修复：
+1. keep `com.autonavi.**` 全量 + 通用 JNI 保护（`native <methods>` 连同类名）；
+2. 位置页销毁改到 `AndroidView.onRelease`（view 已脱离窗口之后，且只销毁一次），
+   `MapView` 创建/绘制全链路 `runCatching`，失败降级为文字面板而不是闪退。
+代价：APK +1.6MB（保留高德全部反射/JNI 类），可接受。
 
 ### 4.0a 地图 Key 位置决策（2026-11-26）：保留客户端打包
 
