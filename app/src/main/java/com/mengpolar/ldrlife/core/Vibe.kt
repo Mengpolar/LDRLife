@@ -81,16 +81,39 @@ object Vibe {
 
     // ---------- 播放 ----------
 
-    private fun vibrator(ctx: Context): Vibrator =
-        // API 31+ 用 VibratorManager；鸿蒙 2/3 等旧系统（API 26-30）只有传统 VIBRATOR_SERVICE，
-        // 直接拿 manager 会拿到 null 强转崩溃 → 被 catch 吞掉表现为"永远不振动"
-        if (Build.VERSION.SDK_INT >= 31) {
-            (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager)
-                .defaultVibrator
-        } else {
+    /** 最近一次播报的失败原因（设置页"振动自检"显示；排查对方设备用） */
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    /** 传统 VIBRATOR_SERVICE：API 31+ / 鸿蒙上 VibratorManager 可能缺失，这是最后一路 */
+    private fun legacyVibrator(ctx: Context): Vibrator? =
+        runCatching {
             @Suppress("DEPRECATION")
-            ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-        }
+            ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }.getOrNull()
+
+    private fun vibrator(ctx: Context): Vibrator? {
+        val primary = runCatching {
+            if (Build.VERSION.SDK_INT >= 31) {
+                // 鸿蒙等 ROM：服务名存在但拿到的不是 VibratorManager，或有 manager 无 defaultVibrator
+                val svc = ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE)
+                if (svc is VibratorManager) svc.defaultVibrator else null
+            } else {
+                null
+            }
+        }.getOrNull()
+        return primary ?: legacyVibrator(ctx)
+    }
+
+    /**
+     * 华为/荣耀（含鸿蒙）ROM 对"带幅度的波形"经常静默无效：调用不报错、马达不动。
+     * 这些设备优先用纯开/关波形（无幅度参数）。
+     */
+    private fun prefersOnOffWaveform(): Boolean {
+        val s = "${Build.MANUFACTURER} ${Build.BRAND} ${Build.DISPLAY}".lowercase()
+        return s.contains("huawei") || s.contains("honor") || s.contains("harmony")
+    }
 
     private fun toWaveform(p: Pattern): VibrationEffect {
         val timings = mutableListOf<Long>()
@@ -107,7 +130,11 @@ object Vibe {
     }
 
     /** 无幅度控制的设备：纯开/关节奏（首个 timing 视为间隔），部分国产 ROM 幅度波形会静默无效 */
-    private fun toWaveformOnOff(p: Pattern): VibrationEffect {
+    private fun toWaveformOnOff(p: Pattern): VibrationEffect =
+        VibrationEffect.createWaveform(onOffTimings(p), -1)
+
+    /** 开/关节奏的原始 long[]，给 legacy vibrate(long[], -1) 兜底用 */
+    private fun onOffTimings(p: Pattern): LongArray {
         val t = mutableListOf<Long>()
         var lastEnd = 0L
         p.events.forEach { e ->
@@ -115,36 +142,86 @@ object Vibe {
             t.add(e.dur)
             lastEnd = e.at + e.dur
         }
-        return VibrationEffect.createWaveform(t.toLongArray(), -1)
+        return t.toLongArray()
     }
 
-    /** 前台/任意时刻直接播放完整图案（API 26+；不支持幅度控制的设备回退经典波形） */
+    /**
+     * 播放完整图案。按设备能力逐级回退，任何一级抛异常都继续下一级：
+     *   1) 幅度波形（非华为系且有幅度控制）
+     *   2) 开关波形 VibrationEffect
+     *   3) legacy vibrate(long[], -1)（部分 ROM 的兼容层只认这个）
+     *   4) 幅度波形（华为系兜底，万一 ROM 确实支持）
+     *   5) 单次 vibrate(500ms)（最后的"至少震一下"）
+     */
+    @Suppress("DEPRECATION")
     fun play(ctx: Context, p: Pattern) {
-        try {
-            val v = vibrator(ctx)
-            val effect =
-                if (v.hasAmplitudeControl()) toWaveform(p) else toWaveformOnOff(p)
-            v.vibrate(effect)
-        } catch (_: Exception) {
+        val v = vibrator(ctx)
+        if (v == null) {
+            lastError = "无振动服务"
+            return
+        }
+        if (!runCatching { v.hasVibrator() }.getOrDefault(false)) {
+            lastError = "设备无振动器"
+            return
+        }
+        val amp = runCatching { v.hasAmplitudeControl() }.getOrDefault(false)
+        val huawei = prefersOnOffWaveform()
+        val calls = mutableListOf<Pair<String, () -> Unit>>()
+        if (amp && !huawei) calls += "amplitude" to { v.vibrate(toWaveform(p)) }
+        calls += "onoff" to { v.vibrate(toWaveformOnOff(p)) }
+        calls += "legacy-long" to { v.vibrate(onOffTimings(p), -1) }
+        if (amp) calls += "amplitude-late" to { v.vibrate(toWaveform(p)) }
+        calls += "plain" to { v.vibrate(500L) }
+
+        val errors = mutableListOf<String>()
+        for ((name, call) in calls) {
+            val r = runCatching { call() }
+            if (r.isSuccess) {
+                lastError = null
+                return
+            }
+            errors += "$name:${r.exceptionOrNull()?.javaClass?.simpleName}"
+        }
+        lastError = errors.joinToString("; ")
+    }
+
+    /** 设置页"振动自检"：显示系统/振动能力/所用波形策略与最近一次错误 */
+    fun diagnostics(ctx: Context): String {
+        val v = vibrator(ctx)
+        val amp = v?.let { runCatching { it.hasAmplitudeControl() }.getOrDefault(false) } ?: false
+        return buildString {
+            append("系统：${Build.MANUFACTURER} ${Build.BRAND} · ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
+            append("振动服务：${if (v == null) "不可用" else "可用"}\n")
+            append("有振动器：${v?.let { runCatching { it.hasVibrator() }.getOrDefault(false) } ?: false}\n")
+            append("幅度控制：$amp\n")
+            append("波形策略：${if (prefersOnOffWaveform()) "开关波形（华为系）" else "幅度波形"}")
+            lastError?.let { append("\n最近错误：$it") }
         }
     }
 
-    /** 后台场景：高优先级通知（渠道自带心跳振动图案） */
+    /** 后台场景：高优先级通知（渠道振动 + 调用方另行直接振动，双保险） */
     fun notifyHaptic(ctx: Context, presetId: String) {
-        val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel("haptic", "想你了", NotificationManager.IMPORTANCE_HIGH).apply {
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 120, 160, 180, 160, 180, 160, 180, 160, 180)
-            }
-        )
-        val preset = byId(presetId)
-        val n = androidx.core.app.NotificationCompat.Builder(ctx, "haptic")
-            .setContentTitle("TA 想你了 ${preset?.emoji ?: "💓"}")
-            .setContentText("打开倾卿，回一个")
-            .setSmallIcon(android.R.drawable.ic_menu_myplaces)
-            .setAutoCancel(true)
-            .build()
-        nm.notify(3001, n)
+        runCatching {
+            val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+            // 渠道设置创建后不可修改，旧版 "haptic" 可能已被系统静音 → 换新 id
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_HAPTIC, "想你了", NotificationManager.IMPORTANCE_HIGH).apply {
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 120, 160, 180, 160, 180, 160, 180)
+                    setShowBadge(true)
+                }
+            )
+            val preset = byId(presetId)
+            val n = androidx.core.app.NotificationCompat.Builder(ctx, CHANNEL_HAPTIC)
+                .setContentTitle("TA 想你了 ${preset?.emoji ?: "💓"}")
+                .setContentText("打开倾卿，回一个")
+                .setSmallIcon(android.R.drawable.ic_menu_myplaces)
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(3001, n)
+        }
     }
+
+    private const val CHANNEL_HAPTIC = "haptic_v2"
 }

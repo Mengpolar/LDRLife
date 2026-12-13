@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mengpolar.ldrlife.BuildConfig
 import com.mengpolar.ldrlife.core.Updater
+import com.mengpolar.ldrlife.core.Vibe
 import com.mengpolar.ldrlife.session.Session
 import com.mengpolar.ldrlife.ui.components.rememberUpdater
 import com.mengpolar.ldrlife.ui.theme.InkColors
@@ -123,6 +124,25 @@ fun SettingsScreen(session: Session, onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            HorizontalDivider()
+            // 振动自检：对方（尤其鸿蒙）说收不到振动时，让 TA 在自己手机上点开这里
+            Text("振动自检", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "收不到振动的一方在 TA 手机上打开本页：先点「试振」——不振动说明是设备/系统设置问题" +
+                    "（系统设置 → 声音和振动 → 振动强度/触感反馈是否为 0 或关闭）；" +
+                    "能振动但收不到 TA 发来的，把下面诊断信息发给我。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            var diag by remember { mutableStateOf(Vibe.diagnostics(ctx)) }
+            Text(diag, style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    Vibe.play(ctx, Vibe.HEARTBEAT)
+                    diag = Vibe.diagnostics(ctx)
+                }) { Text("试振心跳") }
+                TextButton(onClick = { diag = Vibe.diagnostics(ctx) }) { Text("刷新诊断") }
+            }
             HorizontalDivider()
             Text("应用状态共享（M3）", style = MaterialTheme.typography.titleMedium)
             var usageOn by remember { mutableStateOf(session.usageEnabled()) }

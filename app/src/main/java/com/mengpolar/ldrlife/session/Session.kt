@@ -847,17 +847,12 @@ class Session(private val context: Context, private val prefs: SharedPreferences
                         }
                     } ?: Vibe.HEARTBEAT
                 _lastHaptic.value = pattern
-                val app = context.applicationContext as? com.mengpolar.ldrlife.LdrApp ?: return
-                if (app.isForeground) {
-                    Vibe.play(context, pattern)
-                } else {
-                    val nm = context.getSystemService(android.app.NotificationManager::class.java)
-                    if (nm?.areNotificationsEnabled() == true) {
-                        Vibe.notifyHaptic(context, pattern.id)
-                    } else {
-                        // 通知权限未授予（部分系统安装后默认关）也保证振动触达
-                        Vibe.play(context, pattern)
-                    }
+                // 不论前台/后台都直接振动：后台若只靠通知渠道，鸿蒙/部分 ROM 会把通知振动静音，
+                // 表现就是"消息收到了但一点动静都没有"。通知只作为附带提醒。
+                Vibe.play(context, pattern)
+                val app = context.applicationContext as? com.mengpolar.ldrlife.LdrApp
+                if (app?.isForeground != true) {
+                    Vibe.notifyHaptic(context, pattern.id)
                 }
             }
         } catch (_: Exception) {
